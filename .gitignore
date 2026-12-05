@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# lokale Daten / temporäre Dateien
+*.log
+*.tmp
+Thumbs.db
+.DS_Store
