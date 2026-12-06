@@ -57,6 +57,21 @@ const ORDER_PAGE_CAP = 20;          // max. Order-Seiten pro Item/Region (1000 O
 const SCAN_HISTORY_CAP = 80;        // max. History-Requests pro Scan (für Volumenfilter)
 const SCAN_CONCURRENCY = 6;
 
+// Bevorzugte Haltedauer für die KI-Beratung
+const HORIZONS = {
+  flip: "Sofort-Flip (innerhalb Stunden)",
+  intraday: "heute (1 Tag)",
+  days: "2–3 Tage",
+  week: "1 Woche oder länger",
+};
+
+// Kompaktes Antwortformat für ALLE KI-Antworten
+const TIP_RULES = `ANTWORTFORMAT (PFLICHT, keine Ausnahmen):
+- Maximal 5 nummerierte Stichpunkte, jeder max. 1 Zeile
+- Jeder Punkt = eine klare Handlungsanweisung MIT ZAHLEN, z. B.: "1. Kauf 10.000 Tritanium zu 3,90 ISK, verkauf zu 4,15 ISK → Gewinn ~2.300 ISK nach Gebühren"
+- Keine Einleitung, kein Fazit, kein Fließtext, keine Wiederholung der Rohdaten
+- Wenn keine Chance: einziger Punkt "Abwarten – <Grund in max. 3 Wörtern>"`;
+
 /* ================= State ================= */
 
 const state = {
@@ -66,6 +81,8 @@ const state = {
   model: localStorage.getItem("et_model") || "",
   broker: Number(localStorage.getItem("et_broker") ?? 3),
   tax: Number(localStorage.getItem("et_tax") ?? 4),
+  budget: localStorage.getItem("et_budget") || "",
+  horizon: localStorage.getItem("et_horizon") || "intraday",
   recent: JSON.parse(localStorage.getItem("et_recent") || "[]"),
   custom: JSON.parse(localStorage.getItem("et_custom") || "[]"),
   currentItem: null,        // {id, name}
@@ -750,7 +767,7 @@ function renderModelInfo() {
 
 function contextHeader() {
   const reg = REGIONS.find((r) => r.id === state.regionId);
-  return `Kontext:\n- Region: ${reg.name}, Station: ${reg.stationName}\n- Gebührenannahme: Broker ${state.broker} %, Verkaufssteuer ${state.tax} %\n- Datum: ${new Date().toISOString().slice(0, 10)}\n`;
+  return `Kontext:\n- Region: ${reg.name}, Station: ${reg.stationName}\n- Gebührenannahme: Broker ${state.broker} %, Verkaufssteuer ${state.tax} %\n- Budget des Traders: ${state.budget || "unbegrenzt"}\n- Bevorzugte Haltedauer: ${HORIZONS[state.horizon] || state.horizon}\n- Datum: ${new Date().toISOString().slice(0, 10)}\n`;
 }
 
 async function aiAnalyzeItem() {
@@ -784,7 +801,7 @@ async function aiAnalyzeItem() {
     }));
   }
 
-  const prompt = `${contextHeader()}\nMarktdaten als JSON:\n${JSON.stringify(ctx, null, 1)}\n\nAnalysiere dieses Item als EVE-Online-Trader. Antworte auf Deutsch, kompakt und konkret:\n1. Kurze Lagebewertung (Preis, Trend, Liquidität)\n2. Verdient man aktuell mit Station-Trading/Flippen Geld daran? Rechne mit den Gebühren.\n3. Arbitrage-Chancen (falls Daten vorhanden)\n4. Konkrete Handlungsempfehlung (mit Einstieg-/Ausstiegspreis) und Risiken.`;
+  const prompt = `${contextHeader()}\nMarktdaten als JSON:\n${JSON.stringify(ctx, null, 1)}\n\n${TIP_RULES}\nFokus: Station-Flip-Chance nach Gebühren, Preistrend, Liquidität, Arbitrage (falls vorhanden).`;
   await runAi([{ role: "user", content: prompt }]);
 }
 
@@ -796,16 +813,16 @@ async function aiAnalyzeScan() {
     volume_per_day: r.volDay != null ? Math.round(r.volDay) : null,
     est_day_profit: r.dayProfit != null ? Math.round(r.dayProfit) : null,
   }));
-  const prompt = `${contextHeader()}\nDas sind die Top-20-Ergebnisse meines Station-Trading-Scanners (Kauf zum Ask, Verkauf zum Bid, Gebühren bereits eingerechnet):\n${JSON.stringify(top, null, 1)}\n\nAntworte auf Deutsch:\n1. Welche 3–5 Items würdest du JETZT traden und warum (Liquidität, ROI, Stabilität)?\n2. Welche soll ich meiden und warum?\n3. Kapitaleinsatz-Planung: Wie verteile ich sinnvoll (Stichwort Diversifikation, Orderbuch-Tiefe)?\n4. 3 konkrete Tipps für die Umsetzung (Undercutting, Order-Refresh, Timing).`;
+  const prompt = `${contextHeader()}\nScanner-Top 20 (Kauf via Buy-Order, Verkauf als Sell-Order, Gebühren eingerechnet):\n${JSON.stringify(top, null, 1)}\n\n${TIP_RULES}\nFokus: beste Trades für Budget und Haltedauer, konkrete Stückzahlen, was meiden.`;
   await runAi([{ role: "user", content: prompt }]);
 }
 
 async function aiStrategy() {
-  const budget = $("#aiBudget").value.trim() || "unbekannt";
+  const budget = $("#aiBudget").value.trim() || state.budget || "unbekannt";
   const topHint = state.scanResults.length
     ? `\nAktuelle Scanner-Top 5: ${state.scanResults.slice(0, 5).map((r) => `${r.name} (ROI ${r.roi.toFixed(1)} %, Gewinn/Stück ${fmt(r.profit)})`).join("; ")}`
     : "";
-  const prompt = `${contextHeader()}\nMein ISK-Budget: ${budget}.${topHint}\n\nGib mir auf Deutsch einen kompakten Trading-Plan für EVE Online (High-Sec, Station-Trading/Arbitrage):\n1. Welche Strategie passt zu meinem Budget?\n2. Auf welche Item-Kategorien soll ich achten (mit Begründung)?\n3. Gebühren- und Skill-Optimierung (Accounting, Broker Relations, etc.)\n4. Die 5 häufigsten Fehler von Anfängern und wie ich sie vermeide.\nSei konkret und praktisch, kein Geschwafel.`;
+  const prompt = `${contextHeader()}\nBudget: ${budget}.${topHint}\n\n${TIP_RULES}\nFokus: passende Strategie für das Budget (High-Sec Station-Trading/Arbitrage), Item-Kategorien, Gebühren-/Skill-Optimierung.`;
   await runAi([{ role: "user", content: prompt }]);
 }
 
@@ -832,6 +849,158 @@ async function runAi(messages) {
     updateApiStatus();
     console.log(`KI-Antwort in ${(Date.now() - t0) / 1000}s`);
   }
+}
+
+/* ================= Live-Dashboard ================= */
+
+const LIVE_POLL_MS = 60000;          // Orderbuch-Poll
+const LIVE_TIP_EVERY_MS = 5 * 60000; // KI-Tipps mindestens alle 5 Min
+const LIVE_MAX_POINTS = 90;          // Punkte pro Kurve (~90 Min)
+const LIVE_COLORS = ["#5ea9ff", "#ffb45e", "#7fe08a"];
+
+const live = { timer: null, items: [], series: [], chart: null, lastTipsAt: 0, busy: false };
+
+function parseLiveItems(str) {
+  return String(str || "").split(",").map((s) => s.trim()).filter(Boolean).slice(0, 3).map((tok) => {
+    const n = Number(tok);
+    if (n) return { id: n, name: Object.keys(CURATED).find((k) => CURATED[k] === n) || `#${tok}` };
+    const lower = tok.toLowerCase();
+    const id = CURATED[tok] ?? (state.custom.find((c) => (c.name || "").toLowerCase() === lower) || {}).id;
+    return id ? { id, name: tok } : null;
+  }).filter(Boolean);
+}
+
+function startLive() {
+  const items = parseLiveItems($("#liveItems").value);
+  if (!items.length) { toast("Mindestens ein gültiges Item angeben (Name oder Type-ID)", true); return; }
+  stopLive(false);
+  live.items = items;
+  live.series = items.map((it) => ({ id: it.id, name: it.name, points: [] }));
+  renderLiveChart();
+  pollLive();
+  live.timer = setInterval(pollLive, LIVE_POLL_MS);
+  $("#btnLiveStart").disabled = true;
+  $("#btnLiveStop").disabled = false;
+}
+
+function stopLive(clearUi = true) {
+  if (live.timer) { clearInterval(live.timer); live.timer = null; }
+  if (clearUi) {
+    $("#btnLiveStart").disabled = false;
+    $("#btnLiveStop").disabled = true;
+    liveStatus("gestoppt");
+  }
+}
+
+function liveStatus(txt) { const el = $("#liveStatus"); if (el) el.textContent = txt; }
+
+async function pollLive() {
+  const ids = live.items.map((i) => i.id);
+  try {
+    const agg = await apiFuzzAggregates(ids);
+    const now = new Date().toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    live.series.forEach((s) => {
+      const a = agg[s.id];
+      const ask = a && a.sell ? Number(a.sell.percentile) : null;
+      const bid = a && a.buy ? Number(a.buy.percentile) : null;
+      if (ask != null && bid != null && ask > 0 && bid > 0) s.points.push({ t: now, ask, bid });
+      if (s.points.length > LIVE_MAX_POINTS) s.points.shift();
+    });
+    renderLiveTable();
+    renderLiveChart();
+    liveStatus(`zuletzt: ${now} · Poll alle 60 s`);
+    if ($("#liveTips").checked && Date.now() - live.lastTipsAt >= LIVE_TIP_EVERY_MS) requestLiveTips();
+  } catch (e) {
+    liveStatus("Fehler: " + e.message);
+  }
+}
+
+function renderLiveTable() {
+  const tb = $("#liveTable tbody");
+  if (!tb) return;
+  tb.innerHTML = live.series.map((s) => {
+    const p = s.points[s.points.length - 1];
+    if (!p) return `<tr><td>${esc(s.name)}</td><td colspan="5" class="muted">keine Daten</td></tr>`;
+    const m = stationMetrics(p.bid, p.ask);
+    return `<tr><td>${esc(s.name)}</td><td>${fmt(p.bid)}</td><td>${fmt(p.ask)}</td><td>${m.spread.toFixed(1)} %</td><td class="${m.roi > 0 ? "" : "muted"}" style="color:${m.roi > 0 ? "var(--green)" : ""}">${m.roi.toFixed(1)} %</td><td>${s.points.length} Messungen</td></tr>`;
+  }).join("");
+}
+
+function renderLiveChart() {
+  const cv = $("#liveChart");
+  if (!cv || !live.series.length) return;
+  if (live.chart) { live.chart.destroy(); live.chart = null; }
+  if (!live.series.some((s) => s.points.length)) return;
+  const labels = live.series[0].points.map((p) => p.t);
+  const datasets = [];
+  live.series.forEach((s, i) => {
+    const c = LIVE_COLORS[i % LIVE_COLORS.length];
+    datasets.push({
+      label: `${s.name} Ask`,
+      data: s.points.map((p) => p.ask),
+      borderColor: c, backgroundColor: c,
+      pointRadius: 0, tension: 0.25, yAxisID: "y",
+    });
+    datasets.push({
+      label: `${s.name} Bid`,
+      data: s.points.map((p) => p.bid),
+      borderColor: c, backgroundColor: c,
+      borderDash: [6, 4], pointRadius: 0, tension: 0.25, yAxisID: "y",
+    });
+  });
+  live.chart = new Chart(cv, {
+    type: "line",
+    data: { labels, datasets },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      scales: { y: { type: "logarithmic", title: { display: true, text: "ISK (log)" } } },
+      plugins: { legend: { labels: { boxWidth: 12 } } },
+    },
+  });
+}
+
+async function requestLiveTips() {
+  if (!state.key) {
+    $("#liveTips").checked = false;
+    toast("Kein NVIDIA-Key gesetzt – Einstellungen öffnen", true);
+    return;
+  }
+  if (live.busy) return;
+  if (!live.series.some((s) => s.points.length >= 2)) {
+    $("#liveTipsOut").innerHTML = '<span class="muted">Sammle erst Live-Daten (mind. 2 Messungen)…</span>';
+    return;
+  }
+  live.busy = true;
+  live.lastTipsAt = Date.now();
+  $("#liveTipsOut").innerHTML = '<span class="muted">Analysiere Live-Daten…</span>';
+  const data = live.series.map((s) => {
+    const last = s.points[s.points.length - 1];
+    const first = s.points[0];
+    return {
+      item: s.name,
+      bid_now: +last.bid.toFixed(2), ask_now: +last.ask.toFixed(2),
+      bid_start: +first.bid.toFixed(2), ask_start: +first.ask.toFixed(2),
+      spread_pct: +(((last.ask - last.bid) / last.ask) * 100).toFixed(1),
+      messungen: s.points.length,
+    };
+  });
+  const stName = REGIONS.find((r) => r.id === state.regionId)?.stationName || "";
+  const prompt = `${contextHeader()}\nLIVE-Orderbuchdaten (Fuzzwork-Percentile, Station ${stName}, Preis in ISK):\n${JSON.stringify(data)}\n\n${TIP_RULES}\nBerücksichtige Budget und bevorzugte Haltedauer. Bei zu wenig Verlauf klar sagen, was fehlt.`;
+  try {
+    const answer = await nvChat([{ role: "user", content: prompt }], 700);
+    $("#liveTipsOut").innerHTML = md2html(answer);
+  } catch (e) {
+    $("#liveTipsOut").innerHTML = `<span style="color:var(--red)">Fehler: ${esc(e.message)}</span>`;
+  } finally {
+    live.busy = false;
+  }
+}
+
+function initLive() {
+  $("#btnLiveStart").addEventListener("click", startLive);
+  $("#btnLiveStop").addEventListener("click", () => stopLive());
+  $("#btnLiveTipsNow").addEventListener("click", () => { live.lastTipsAt = 0; requestLiveTips(); });
+  $("#liveItems").addEventListener("keydown", (e) => { if (e.key === "Enter") startLive(); });
 }
 
 /* ================= Einstellungen ================= */
@@ -893,11 +1062,26 @@ function initSettings() {
 
 /* ================= Boot ================= */
 
+function initAiPrefs() {
+  $("#aiBudget").value = state.budget;
+  $("#aiHorizon").value = state.horizon;
+  $("#aiBudget").addEventListener("input", (e) => {
+    state.budget = e.target.value.trim();
+    localStorage.setItem("et_budget", state.budget);
+  });
+  $("#aiHorizon").addEventListener("change", (e) => {
+    state.horizon = e.target.value;
+    localStorage.setItem("et_horizon", state.horizon);
+  });
+}
+
 function init() {
   initRegionSelects();
   initTabs();
   initSearch();
   initSettings();
+  initAiPrefs();
+  initLive();
   renderRecent();
   updateApiStatus();
   renderModelInfo();

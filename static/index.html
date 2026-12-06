@@ -32,6 +32,7 @@
 <nav class="tabs">
   <button class="tab active" data-tab="item">📈 Item-Analyse</button>
   <button class="tab" data-tab="scanner">🔎 Scanner</button>
+  <button class="tab" data-tab="live">📡 Live-Dashboard</button>
   <button class="tab" data-tab="ai">🤖 KI-Berater</button>
   <button class="tab" data-tab="help">❓ Hilfe</button>
 </nav>
@@ -129,6 +130,14 @@
         <button id="btnAiScan" class="primary" disabled>🔎 Scanner-Ergebnisse analysieren</button>
         <button id="btnAiStrategy" class="primary" disabled>💡 Allgemeine Strategie-Tipps</button>
         <label class="budget">ISK-Budget <input id="aiBudget" type="text" placeholder="z. B. 500M" value=""></label>
+        <label class="budget">Handelszeit
+          <select id="aiHorizon">
+            <option value="flip">Sofort-Flip (Stunden)</option>
+            <option value="intraday">Heute (1 Tag)</option>
+            <option value="days">2–3 Tage</option>
+            <option value="week">1 Woche+</option>
+          </select>
+        </label>
       </div>
     </div>
 
@@ -138,6 +147,35 @@
       </div>
       <div id="aiOutput" class="ai-output muted">Noch keine Analyse. API-Key in den Einstellungen hinterlegen, Modell laden und einen Button klicken.</div>
       <div id="aiLoading" class="ai-loading hidden"><span class="spinner"></span> Denke nach…</div>
+    </div>
+  </section>
+
+  <!-- ============ LIVE-DASHBOARD ============ -->
+  <section id="tab-live" class="tab-page">
+    <div class="panel">
+      <div class="panel-title">Live-Orderbuch
+        <span class="muted small" id="liveStatus">aus</span>
+      </div>
+      <div class="ai-actions">
+        <input id="liveItems" type="text" style="flex:1;min-width:220px" placeholder="Item(s): Name oder Type-ID, Komma-getrennt, max. 3 — z. B. Tritanium, PLEX, 587">
+        <button id="btnLiveStart" class="primary">▶ Live starten</button>
+        <button id="btnLiveStop" class="ghost" disabled>⏸ Stopp</button>
+        <label class="budget"><input type="checkbox" id="liveTips"> 🤖 KI-Tipps anstellen</label>
+        <button id="btnLiveTipsNow" class="ghost">Jetzt Tipps holen</button>
+      </div>
+      <div class="chart-wrap" style="height:340px"><canvas id="liveChart"></canvas></div>
+      <table class="tbl" id="liveTable">
+        <thead><tr>
+          <th>Item</th><th>Bid (Gebot)</th><th>Ask (Angebot)</th><th>Marge</th><th>Stations-ROI</th><th>Status</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="muted small">Preise = Fuzzwork-Percentile an der gewählten Station, Poll alle 60 s (bis 90 Messpunkte). Ask = Linie, Bid = gestrichelt. Log-Achse, weil Items sehr unterschiedliche Preislagen haben.</p>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">🤖 KI-Live-Tipps</div>
+      <div id="liveTipsOut" class="ai-output muted">Tipps erscheinen hier, sobald „KI-Tipps anstellen“ aktiv ist und mindestens 2 Messungen vorliegen (automatisch alle 5 Min) — oder auf „Jetzt Tipps holen“ klicken.</div>
     </div>
   </section>
 
