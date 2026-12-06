@@ -30,8 +30,11 @@
 </header>
 
 <nav class="tabs">
-  <button class="tab active" data-tab="item">📈 Item-Analyse</button>
+  <button class="tab active" data-tab="dashboard">📊 Dashboard</button>
+  <button class="tab" data-tab="item">📈 Item-Analyse</button>
   <button class="tab" data-tab="scanner">🔎 Scanner</button>
+  <button class="tab" data-tab="trending">📈 Trending</button>
+  <button class="tab" data-tab="appraisal">📦 Appraisal</button>
   <button class="tab" data-tab="live">📡 Live-Dashboard</button>
   <button class="tab" data-tab="ai">🤖 KI-Berater</button>
   <button class="tab" data-tab="help">❓ Hilfe</button>
@@ -82,6 +85,107 @@
     </div>
 
     <div id="itemEmpty" class="empty-state">← Links ein Item suchen, um Chart, Orders und Arbitrage zu sehen.</div>
+  </section>
+
+  <!-- ============ DASHBOARD (Multi-Hub Station Trading) ============ -->
+  <section id="tab-dashboard" class="tab-page">
+    <div class="panel">
+      <div class="panel-title">
+        Multi-Hub Station Trading
+        <span class="muted small">Jita, Amarr, Dodixie, Rens — gerankt nach Tagesgewinn (Marge × Volumen, Gebühren eingerechnet)</span>
+      </div>
+      <div class="ai-actions">
+        <button id="btnDashboardScan" class="primary">🔄 Multi-Hub Scan starten</button>
+        <label>Min. Marge % <input id="dMinRoi" type="number" value="5" min="0" step="1"></label>
+        <label>Min. Volumen/Tag <input id="dMinVol" type="number" value="1000" min="0" step="100"></label>
+        <label>Max. Kaufpreis (M ISK) <input id="dMaxPrice" type="number" value="500" min="0" step="10"></label>
+      </div>
+      <div id="dashboardProgress" class="progress hidden"><div id="dashboardBar"></div><span id="dashboardText"></span></div>
+    </div>
+    <div class="panel">
+      <div class="panel-title">Profitable Station-Trades <span class="muted small" id="dashboardMeta"></span></div>
+      <div class="table-scroll">
+        <table class="tbl" id="dashboardTable">
+          <thead><tr>
+            <th>Item</th><th>Hub</th><th>Kauf (Bid)</th><th>Verkauf (Ask)</th><th>Marge</th>
+            <th>Gewinn/Stück</th><th>ROI</th><th>Vol/Tag</th><th>Tagesgewinn</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+    <p class="muted small">Daten: Fuzzwork Station-Aggregates (buy.percentile = Kauf-Gebot, sell.percentile = Verkauf-Angebot) + ESI 7-Tage-Volumen. Gebühren aus Einstellungen (Broker/Steuer). Tagesgewinn = Gewinn/Stück × min(Vol/Tag, Stations-Volumen).</p>
+  </section>
+
+  <!-- ============ TRENDING ============ -->
+  <section id="tab-trending" class="tab-page">
+    <div class="panel">
+      <div class="panel-title">
+        Trending Items (Hot / Falling)
+        <span class="muted small">3-Tage-VWAP vs 30-Tage-VWAP — Outlier-gefiltert. Hot = Preis steigt über Trend, Falling = Preis fällt.</span>
+      </div>
+      <div class="ai-actions">
+        <button id="btnTrendingScan" class="primary">🔄 Trending laden</button>
+        <label>Hub
+          <select id="tRegionSelect"></select>
+        </label>
+        <label>Min. Volumen/Tag <input id="tMinVol" type="number" value="500" min="0" step="100"></label>
+      </div>
+      <div id="trendingProgress" class="progress hidden"><div id="trendingBar"></div><span id="trendingText"></span></div>
+    </div>
+    <div class="two-col">
+      <div class="panel">
+        <div class="panel-title">🔥 Hot — Preis steigt</div>
+        <div class="table-scroll">
+          <table class="tbl" id="hotTable">
+            <thead><tr><th>Item</th><th>3d VWAP</th><th>30d VWAP</th><th>Abweichung</th><th>Vol/Tag</th><th>Score</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-title">🧊 Falling — Preis fällt</div>
+        <div class="table-scroll">
+          <table class="tbl" id="fallingTable">
+            <thead><tr><th>Item</th><th>3d VWAP</th><th>30d VWAP</th><th>Abweichung</th><th>Vol/Tag</th><th>Score</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    <p class="muted small">Score = (3d_VWAP / 30d_VWAP - 1) × 100. Nur Items mit ausreichendem Volumen. Outlier (>2.5× Median) gefiltert.</p>
+  </section>
+
+  <!-- ============ APPRAISAL ============ -->
+  <section id="tab-appraisal" class="tab-page">
+    <div class="panel">
+      <div class="panel-title">Item Appraisal — Cargo / Hangar / Contract / Fit</div>
+      <div class="muted small">Kopiere in EVE (Rechtsklick → Copy) und füge hier ein. Erkannt: Name × Menge. Preise aus allen 4 Hubs (Jita/Amarr/Dodixie/Rens).</div>
+      <textarea id="appraisalInput" rows="10" placeholder="Beispiel:
+Tritanium x 50000
+PLEX x 2
+Large Skill Injector x 5
+[Rifter, Standard Fit]
+  200mm AutoCannon I, 200mm AutoCannon I
+  Small Shield Extender I
+  1MN Afterburner I"></textarea>
+      <div class="ai-actions">
+        <button id="btnAppraisal" class="primary">💰 Preise berechnen</button>
+        <button id="btnAppraisalClear" class="ghost">Löschen</button>
+      </div>
+    </div>
+    <div id="appraisalResult" class="panel hidden">
+      <div class="panel-title">Ergebnis <span class="muted small" id="appraisalMeta"></span></div>
+      <div class="table-scroll">
+        <table class="tbl" id="appraisalTable">
+          <thead><tr>
+            <th>Item</th><th>Menge</th><th>Jita Buy</th><th>Jita Sell</th><th>Amarr Buy</th><th>Amarr Sell</th><th>Dodixie Buy</th><th>Dodixie Sell</th><th>Rens Buy</th><th>Rens Sell</th><th>Gesamt (Jita Buy)</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="muted small" id="appraisalTotal"></div>
+    </div>
   </section>
 
   <!-- ============ SCANNER ============ -->

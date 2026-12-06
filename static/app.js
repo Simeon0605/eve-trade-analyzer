@@ -1075,6 +1075,598 @@ function initAiPrefs() {
   });
 }
 
+/* ================= Dashboard (Multi-Hub Station Trading) ================= */
+
+const DASHBOARD_CONCURRENCY = 8;
+const DASHBOARD_HISTORY_CAP = 100;
+
+async function runDashboardScan() {
+  const btn = $("#btnDashboardScan");
+  btn.disabled = true;
+  const prog = $("#dashboardProgress");
+  prog.classList.remove("hidden");
+  const setProg = (pct, txt) => {
+    $("#dashboardBar").style.width = pct + "%";
+    $("#dashboardText").textContent = txt;
+  };
+
+  try {
+    const types = scanTypeList();
+    setProg(2, `Lade ${types.length} Items von allen 4 Hubs…`);
+
+    // Aggregates für alle 4 Hubs parallel holen
+    const hubData = await Promise.all(REGIONS.map(async (r) => {
+      const agg = await apiFuzzAggregates(types.map((t) => t.id));
+      return { region: r, agg };
+    }));
+
+    const nameById = Object.fromEntries(types.map((t) => [t.id, t.name]));
+
+    const minRoi = Number($("#dMinRoi").value) || 0;
+    const minVol = Number($("#dMinVol").value) || 0;
+    const maxPrice = (Number($("#dMaxPrice").value) || 0) * 1e6;
+
+    let rows = [];
+
+    // Für jeden Hub und jedes Item Metriken berechnen
+    for (const hub of hubData) {
+      const { region, agg } = hub;
+      for (const [idStr, a] of Object.entries(agg)) {
+        const id = Number(idStr);
+        const buyAt = a.buy ? Number(a.buy.percentile) : null;   // Kauf via Buy-Order
+        const sellAt = a.sell ? Number(a.sell.percentile) : null; // Verkauf via Sell-Order
+        if (!buyAt || !sellAt || buyAt <= 0 || buyAt > maxPrice) continue;
+        const m = stationMetrics(buyAt, sellAt);
+        if (m.roi < minRoi) continue;
+        const stationVol = a.buy ? Number(a.buy.volume) || 0 : 0;
+        rows.push({
+          id, name: nameById[id] || `#${id}`, hub: region.name, hubId: region.id,
+          buyAt, sellAt, roi: m.roi, spread: m.spread, profit: m.profit,
+          stationVol, volDay: null, dayProfit: null,
+        });
+      }
+    }
+
+    // Volumen für Top-Kandidaten laden (parallel)
+    const cand = rows.slice(0, DASHBOARD_HISTORY_CAP);
+    setProg(15, `Volumen für ${cand.length} Kandidaten…`);
+    let done = 0;
+    const workers = Array.from({ length: DASHBOARD_CONCURRENCY }, async () => {
+      while (cand.length) {
+        const row = cand.shift();
+        try {
+          const h = await apiEsi(`markets/${row.hubId}/history/`, { type_id: row.id });
+          if (Array.isArray(h) && h.length) {
+            const d7 = h.slice(-7);
+            row.volDay = d7.reduce((s, x) => s + x.volume, 0) / d7.length;
+          } else { row.volDay = 0; }
+        } catch { row.volDay = null; }
+        done++;
+        setProg(15 + (done / Math.max(1, DASHBOARD_HISTORY_CAP)) * 80, `Volumen ${done}/${DASHBOARD_HISTORY_CAP}…`);
+      }
+    });
+    await Promise.all(workers);
+
+    rows = rows.filter((r) => r.volDay == null || r.volDay >= minVol);
+    for (const r of rows) r.dayProfit = r.volDay != null ? r.profit * Math.min(r.volDay, r.stationVol || Infinity) : null;
+
+    // Nach Tagesgewinn sortieren
+    rows.sort((a, b) => (b.dayProfit ?? -1) - (a.dayProfit ?? -1));
+
+    state.dashboardResults = rows;
+    renderDashboard();
+    setProg(100, `Fertig: ${rows.length} Treffer`);
+    if (!rows.length) $("#dashboardText").textContent = "Keine Treffer – Filter lockern?";
+  } catch (e) {
+    toast("Dashboard-Scan fehlgeschlagen: " + e.message, true);
+    $("#dashboardText").textContent = "Fehler: " + e.message;
+  } finally {
+    btn.disabled = false;
+    setTimeout(() => prog.classList.add("hidden"), 2500);
+  }
+}
+
+function renderDashboard() {
+  const tbody = $("#dashboardTable tbody");
+  if (!tbody) return;
+  tbody.innerHTML = (state.dashboardResults || []).slice(0, 300).map((r) =>
+    `<tr class="clickable" data-id="${r.id}" data-name="${esc(r.name)}">
+      <td>${esc(r.name)}</td><td>${esc(r.hub)}</td>
+      <td>${fmt(r.buyAt)}</td><td>${fmt(r.sellAt)}</td>
+      <td>${r.spread.toFixed(1)} %</td>
+      <td style="color:${r.profit > 0 ? "var(--green)" : "var(--red)"}">${fmt(r.profit)}</td>
+      <td>${r.roi.toFixed(1)} %</td>
+      <td>${r.volDay != null ? fmtInt(r.volDay) : "?"}</td>
+      <td style="color:var(--accent2)">${r.dayProfit != null ? fmt(r.dayProfit) : "?"}</td>
+    </tr>`
+  ).join("");
+  $("#dashboardMeta").textContent = (state.dashboardResults || []).length ? `${state.dashboardResults.length} Treffer · 4 Hubs` : "";
+}
+
+function initDashboard() {
+  $("#btnDashboardScan").addEventListener("click", runDashboardScan);
+  $("#dashboardTable").addEventListener("click", (e) => {
+    const row = e.target.closest("[data-id]");
+    if (row) { selectItem(Number(row.dataset.id), row.dataset.name); showTab("item"); }
+  });
+}
+
+/* ================= Trending (Hot / Falling) ================= */
+
+const TRENDING_CONCURRENCY = 8;
+const TRENDING_HISTORY_CAP = 120;
+
+async function runTrending() {
+  const btn = $("#btnTrendingScan");
+  btn.disabled = true;
+  const prog = $("#trendingProgress");
+  prog.classList.remove("hidden");
+  const setProg = (pct, txt) => {
+    $("#trendingBar").style.width = pct + "%";
+    $("#trendingText").textContent = txt;
+  };
+
+  try {
+    const regionId = Number($("#tRegionSelect").value);
+    const region = REGIONS.find((r) => r.id === regionId);
+    const types = scanTypeList();
+    const minVol = Number($("#tMinVol").value) || 0;
+
+    setProg(2, `Lade History für ${types.length} Items (${region.name})…`);
+
+    // History für alle Items parallel laden
+    let done = 0;
+    const results = [];
+    const workers = Array.from({ length: TRENDING_CONCURRENCY }, async () => {
+      while (types.length) {
+        const t = types.shift();
+        try {
+          const h = await apiEsi(`markets/${regionId}/history/`, { type_id: t.id });
+          if (Array.isArray(h) && h.length >= 8) { // brauchen mind. 8 Tage
+            results.push({ item: t, history: h });
+          }
+        } catch { /* ignorieren */ }
+        done++;
+        if (done % 20 === 0) setProg(5 + (done / Math.max(1, TRENDING_HISTORY_CAP)) * 90, `History ${done}/${TRENDING_HISTORY_CAP}…`);
+      }
+    });
+    await Promise.all(workers);
+
+    // VWAP berechnen und Score
+    const scored = [];
+    for (const { item, history } of results) {
+      // 30d VWAP (gewichtet mit Volumen)
+      const last30 = history.slice(-30);
+      const vol30 = last30.reduce((s, d) => s + d.volume, 0);
+      const vwap30 = vol30 > 0 ? last30.reduce((s, d) => s + d.average * d.volume, 0) / vol30 : null;
+
+      // 3d VWAP
+      const last3 = history.slice(-3);
+      const vol3 = last3.reduce((s, d) => s + d.volume, 0);
+      const vwap3 = vol3 > 0 ? last3.reduce((s, d) => s + d.average * d.volume, 0) / vol3 : null;
+
+      if (!vwap30 || !vwap3 || vwap30 === 0) continue;
+
+      // Outlier-Filter: Tagespreise > 2.5× Median der 30d-Preise ausschließen
+      const prices = history.slice(-30).map((d) => d.average).sort((a, b) => a - b);
+      const median = prices[Math.floor(prices.length / 2)];
+      const clean3 = history.slice(-3).filter((d) => d.average <= median * 2.5);
+      if (clean3.length < 2) continue;
+
+      const vwap3Clean = clean3.reduce((s, d) => s + d.average * d.volume, 0) / clean3.reduce((s, d) => s + d.volume, 0);
+      const score = ((vwap3Clean / vwap30) - 1) * 100;
+
+      // Volumen/Tag (7d)
+      const vol7 = history.slice(-7).reduce((s, d) => s + d.volume, 0) / Math.min(7, history.length);
+      if (vol7 < minVol) continue;
+
+      scored.push({ item, vwap3: vwap3Clean, vwap30, score, volDay: vol7 });
+    }
+
+    // Hot: score > 0, Falling: score < 0
+    const hot = scored.filter((s) => s.score > 0).sort((a, b) => b.score - a.score);
+    const falling = scored.filter((s) => s.score < 0).sort((a, b) => a.score - b.score);
+
+    state.trendingHot = hot.slice(0, 50);
+    state.trendingFalling = falling.slice(0, 50);
+    renderTrending();
+    setProg(100, `Fertig: ${hot.length} Hot, ${falling.length} Falling`);
+  } catch (e) {
+    toast("Trending-Scan fehlgeschlagen: " + e.message, true);
+    $("#trendingText").textContent = "Fehler: " + e.message;
+  } finally {
+    btn.disabled = false;
+    setTimeout(() => prog.classList.add("hidden"), 2500);
+  }
+}
+
+function renderTrending() {
+  const renderTable = (tbodyId, data) => {
+    const tbody = $(`#${tbodyId} tbody`);
+    if (!tbody) return;
+    tbody.innerHTML = data.map((s) =>
+      `<tr class="clickable" data-id="${s.item.id}" data-name="${esc(s.item.name)}">
+        <td>${esc(s.item.name)}</td>
+        <td>${fmt(s.vwap3)}</td><td>${fmt(s.vwap30)}</td>
+        <td style="color:${s.score > 0 ? "var(--green)" : "var(--red)"}">${s.score >= 0 ? "▲" : "▼"} ${Math.abs(s.score).toFixed(1)} %</td>
+        <td>${fmtInt(s.volDay)}</td>
+        <td>${s.score.toFixed(1)}</td>
+      </tr>`
+    ).join("");
+  };
+  renderTable("hotTable", state.trendingHot || []);
+  renderTable("fallingTable", state.trendingFalling || []);
+
+  // Click-Handler für beide Tabellen
+  ["hotTable", "fallingTable"].forEach((id) => {
+    $(`#${id}`).addEventListener("click", (e) => {
+      const row = e.target.closest("[data-id]");
+      if (row) { selectItem(Number(row.dataset.id), row.dataset.name); showTab("item"); }
+    });
+  });
+}
+
+function initTrending() {
+  const sel = $("#tRegionSelect");
+  sel.innerHTML = REGIONS.map((r) => `<option value="${r.id}">${esc(r.name)}</option>`).join("");
+  sel.value = state.regionId;
+  $("#btnTrendingScan").addEventListener("click", runTrending);
+}
+
+/* ================= Item Appraisal ================= */
+
+// Einfacher Parser für EVE-Copy-Paste (Cargo/Hangar/Contract/Fit)
+function parseAppraisalInput(text) {
+  const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+  const items = [];
+  let currentFitItem = null;
+
+  for (const line of lines) {
+    // Fit-Format: [Ship Name, Fit Name] oder [Ship Name]
+    if (line.startsWith("[") && line.endsWith("]")) {
+      currentFitItem = line.slice(1, -1).split(",")[0].trim();
+      continue;
+    }
+    // Module in Fit: "Module Name, Meta Level" oder nur "Module Name"
+    if (currentFitItem && line.startsWith("  ")) {
+      const modName = line.trim().split(",")[0].trim();
+      if (modName) items.push({ name: modName, qty: 1 });
+      continue;
+    }
+    // Normales Format: "Item Name x 123" oder "Item Name × 123" oder "123 x Item Name"
+    let m;
+    if ((m = line.match(/^(.+?)\s*[x×]\s*([\d,.]+)$/i))) {
+      items.push({ name: m[1].trim(), qty: parseFloat(m[2].replace(",", ".")) });
+    } else if ((m = line.match(/^([\d,.]+)\s*[x×]\s*(.+)$/i))) {
+      items.push({ name: m[2].trim(), qty: parseFloat(m[1].replace(",", ".")) });
+    }
+    // Falls nichts matcht: ignorieren
+  }
+  return items;
+}
+
+async function runAppraisal() {
+  const text = $("#appraisalInput").value;
+  const parsed = parseAppraisalInput(text);
+  if (!parsed.length) { toast("Keine Items erkannt – Format prüfen (z. B. 'Tritanium x 50000')", true); return; }
+
+  // Eindeutige Namen sammeln
+  const uniqueNames = [...new Set(parsed.map((p) => p.name))];
+
+  // Namen -> Type-IDs auflösen (lokal + ESI)
+  const nameToId = {};
+  for (const name of uniqueNames) {
+    if (CURATED[name]) { nameToId[name] = CURATED[name]; continue; }
+    // Custom items
+    const custom = state.custom.find((c) => c.name.toLowerCase() === name.toLowerCase());
+    if (custom) { nameToId[name] = custom.id; continue; }
+    // ESI universe/ids (exakter Name)
+    try {
+      const res = await apiEsi("universe/ids", {}, { method: "POST", body: [name] });
+      if (res && res.inventory_types && res.inventory_types.length) {
+        nameToId[name] = res.inventory_types[0].id;
+      }
+    } catch { /* ignorieren */ }
+  }
+
+  const resolved = parsed.filter((p) => nameToId[p.name]);
+  const missing = parsed.filter((p) => !nameToId[p.name]);
+  if (missing.length) toast(`${missing.length} Items konnten nicht aufgelöst werden (z. B. ${missing[0].name})`, true);
+
+  // Fuzzwork Aggregates für alle 4 Hubs parallel
+  const ids = [...new Set(resolved.map((p) => nameToId[p.name]))];
+  const hubData = await Promise.all(REGIONS.map(async (r) => {
+    const agg = await apiFuzzAggregates(ids);
+    return { region: r, agg };
+  }));
+
+  // Tabelle bauen
+  let totalJitaBuy = 0;
+  const rows = resolved.map((p) => {
+    const id = nameToId[p.name];
+    const hubCols = REGIONS.map((r) => {
+      const h = hubData.find((x) => x.region.id === r.id);
+      const a = h?.agg?.[id];
+      const buy = a?.buy ? Number(a.buy.percentile) : null;
+      const sell = a?.sell ? Number(a.sell.percentile) : null;
+      if (r.id === 10000002 && buy) totalJitaBuy += buy * p.qty;
+      return { buy, sell };
+    });
+    return { ...p, id, hubCols };
+  });
+
+  // Render
+  const tbody = $("#appraisalTable tbody");
+  tbody.innerHTML = rows.map((r) => {
+    const hubCells = r.hubCols.map((h) =>
+      `<td>${h.buy != null ? fmt(h.buy) : "–"}</td><td>${h.sell != null ? fmt(h.sell) : "–"}</td>`
+    ).join("");
+    const rowTotal = r.hubCols[0].buy ? fmt(r.hubCols[0].buy * r.qty) : "–";
+    return `<tr><td>${esc(r.name)}</td><td>${fmtInt(r.qty)}</td>${hubCells}<td>${rowTotal}</td></tr>`;
+  }).join("");
+
+  $("#appraisalTotal").textContent = `Gesamtwert (Jita Buy): ${fmt(totalJitaBuy)} ISK  ·  ${rows.length} Items aufgelöst`;
+  $("#appraisalMeta").textContent = `Stand: ${new Date().toLocaleString("de-DE")}`;
+  $("#appraisalResult").classList.remove("hidden");
+}
+
+function initAppraisal() {
+  $("#btnAppraisal").addEventListener("click", runAppraisal);
+  $("#btnAppraisalClear").addEventListener("click", () => {
+    $("#appraisalInput").value = "";
+    $("#appraisalResult").classList.add("hidden");
+  });
+}
+
+/* ================= Technical Indicators (RSI, MACD, Bollinger, S/R) ================= */
+
+function calcRSI(prices, period = 14) {
+  if (prices.length < period + 1) return null;
+  let gains = 0, losses = 0;
+  for (let i = 1; i <= period; i++) {
+    const diff = prices[i] - prices[i - 1];
+    if (diff >= 0) gains += diff; else losses -= diff;
+  }
+  let avgGain = gains / period, avgLoss = losses / period;
+  const rsi = [];
+  for (let i = period + 1; i < prices.length; i++) {
+    const diff = prices[i] - prices[i - 1];
+    const gain = diff >= 0 ? diff : 0;
+    const loss = diff < 0 ? -diff : 0;
+    avgGain = (avgGain * (period - 1) + gain) / period;
+    avgLoss = (avgLoss * (period - 1) + loss) / period;
+    const rs = avgLoss === 0 ? 100 : avgGain / avgLoss;
+    rsi.push(100 - 100 / (1 + rs));
+  }
+  return rsi; // Länge = prices.length - period - 1
+}
+
+function calcEMA(prices, period) {
+  const k = 2 / (period + 1);
+  const ema = [prices[0]];
+  for (let i = 1; i < prices.length; i++) {
+    ema.push(prices[i] * k + ema[i - 1] * (1 - k));
+  }
+  return ema;
+}
+
+function calcMACD(prices, fast = 12, slow = 26, signal = 9) {
+  const emaFast = calcEMA(prices, fast);
+  const emaSlow = calcEMA(prices, slow);
+  const macdLine = emaFast.map((v, i) => v - emaSlow[i]);
+  const signalLine = calcEMA(macdLine, signal);
+  const histogram = macdLine.map((v, i) => v - signalLine[i]);
+  return { macd: macdLine, signal: signalLine, histogram };
+}
+
+function calcBollinger(prices, period = 20, stdDev = 2) {
+  const upper = [], middle = [], lower = [];
+  for (let i = period - 1; i < prices.length; i++) {
+    const slice = prices.slice(i - period + 1, i + 1);
+    const mean = slice.reduce((s, v) => s + v, 0) / period;
+    const std = Math.sqrt(slice.reduce((s, v) => s + (v - mean) ** 2, 0) / period);
+    middle.push(mean);
+    upper.push(mean + stdDev * std);
+    lower.push(mean - stdDev * std);
+  }
+  return { upper, middle, lower, offset: period - 1 };
+}
+
+function findSupportResistance(prices, window = 20, threshold = 0.015) {
+  // Einfache Peaks/Troughs Erkennung
+  const highs = prices.map((_, i) => {
+    if (i < window || i >= prices.length - window) return false;
+    return prices[i] === Math.max(...prices.slice(i - window, i + window + 1));
+  });
+  const lows = prices.map((_, i) => {
+    if (i < window || i >= prices.length - window) return false;
+    return prices[i] === Math.min(...prices.slice(i - window, i + window + 1));
+  });
+  // Clustern zu Levels
+  const levels = [];
+  for (let i = 0; i < prices.length; i++) {
+    if (highs[i] || lows[i]) {
+      const price = prices[i];
+      let found = levels.find((l) => Math.abs(l.price - price) / price < threshold);
+      if (found) { found.count++; found.price = (found.price * (found.count - 1) + price) / found.count; }
+      else levels.push({ price, count: 1, type: highs[i] ? "resistance" : "support" });
+    }
+  }
+  return levels.filter((l) => l.count >= 2).sort((a, b) => b.count - a.count).slice(0, 5);
+}
+
+/* Chart mit Indicators rendern (ersetzt/erweitert renderChart) */
+function renderChartWithIndicators(history) {
+  const cv = $("#priceChart");
+  if (!cv) return;
+  if (!window.Chart) { cv.replaceWith(Object.assign(document.createElement("div"), { textContent: "Chart.js nicht geladen" })); return; }
+  if (state.chart) state.chart.destroy();
+
+  const labels = history.map((d) => d.date);
+  const avg = history.map((d) => d.average);
+  const high = history.map((d) => d.highest);
+  const low = history.map((d) => d.lowest);
+
+  // Indicators
+  const rsi = calcRSI(avg);
+  const { macd, signal, histogram } = calcMACD(avg);
+  const { upper, middle, lower, offset } = calcBollinger(avg);
+  const srLevels = findSupportResistance(avg);
+
+  // RSI-Labels (später startend)
+  const rsiLabels = labels.slice(14 + 1); // RSI braucht 15 Preise für ersten Wert
+  // MACD-Labels
+  const macdLabels = labels.slice(0); // gleiche Länge wie Preise
+  // Bollinger-Labels
+  const bbLabels = labels.slice(offset);
+
+  Chart.defaults.color = "#8296b3";
+  Chart.defaults.borderColor = "#26324a";
+
+  // Haupt-Chart (Preis + Bollinger + S/R)
+  const datasets = [
+    {
+      label: "Hoch", data: high, borderColor: "rgba(52,211,153,.25)",
+      backgroundColor: "rgba(52,211,153,.08)", fill: "+1", pointRadius: 0, borderWidth: 1, tension: .15, yAxisID: "y",
+    },
+    {
+      label: "Tief", data: low, borderColor: "rgba(248,113,113,.25)",
+      pointRadius: 0, borderWidth: 1, tension: .15, yAxisID: "y",
+    },
+    {
+      label: "Ø Preis", data: avg, borderColor: "#38bdf8",
+      pointRadius: 0, borderWidth: 2, tension: .15, yAxisID: "y",
+    },
+    {
+      label: "BB Upper", data: upper, borderColor: "rgba(245,196,81,.6)", borderDash: [4, 4],
+      pointRadius: 0, borderWidth: 1, fill: false, yAxisID: "y",
+    },
+    {
+      label: "BB Middle", data: middle, borderColor: "rgba(245,196,81,.8)", borderDash: [2, 2],
+      pointRadius: 0, borderWidth: 1, fill: false, yAxisID: "y",
+    },
+    {
+      label: "BB Lower", data: lower, borderColor: "rgba(245,196,81,.6)", borderDash: [4, 4],
+      pointRadius: 0, borderWidth: 1, fill: "-1", backgroundColor: "rgba(245,196,81,.05)", yAxisID: "y",
+    },
+    {
+      label: "Volumen", data: history.map((d) => d.volume), type: "bar",
+      backgroundColor: "rgba(245,196,81,.35)", yAxisID: "y1", borderWidth: 0,
+    },
+  ];
+
+  // S/R Lines als Annotation-Plugins (Chart.js 4)
+  const annotations = {};
+  srLevels.forEach((l, i) => {
+    annotations[`sr${i}`] = {
+      type: "line", mode: "horizontal", scale: "y",
+      value: l.price,
+      borderColor: l.type === "resistance" ? "rgba(248,113,113,.8)" : "rgba(52,211,153,.8)",
+      borderWidth: 1, borderDash: [6, 3],
+      label: { content: `${l.type === "resistance" ? "Widerstand" : "Support"} ~${fmt(l.price)}`, enabled: true, position: "center", backgroundColor: l.type === "resistance" ? "rgba(248,113,113,.9)" : "rgba(52,211,153,.9)", color: "white" },
+    };
+  });
+
+  state.chart = new Chart(cv, {
+    type: "line",
+    data: { labels, datasets },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      interaction: { mode: "index", intersect: false },
+      plugins: {
+        legend: { labels: { boxWidth: 12 } },
+        tooltip: { callbacks: { label: (ctx) => `${ctx.dataset.label}: ${ctx.dataset.yAxisID === "y1" ? fmtInt(ctx.parsed.y) : fmt(ctx.parsed.y)} ISK` } },
+        annotation: { annotations },
+      },
+      scales: {
+        x: { ticks: { maxTicksLimit: 12, maxRotation: 0 } },
+        y: { position: "left", ticks: { callback: (v) => fmt(v) } },
+        y1: { position: "right", grid: { drawOnChartArea: false }, ticks: { callback: (v) => fmt(v) } },
+      },
+    },
+  });
+
+  // RSI + MACD Mini-Charts unten drunter rendern (einfache Canvas-Drawings)
+  renderMiniIndicators(rsiLabels, rsi, macdLabels, macd, signal, histogram);
+}
+
+function renderMiniIndicators(rsiLabels, rsi, macdLabels, macd, signal, histogram) {
+  const container = $("#priceChart").parentElement;
+  // Alten Mini-Container entfernen
+  const old = container.querySelector(".mini-indicators");
+  if (old) old.remove();
+
+  const wrap = document.createElement("div");
+  wrap.className = "mini-indicators";
+  wrap.style.cssText = "display:flex;gap:16px;margin-top:12px;flex-wrap:wrap";
+  wrap.innerHTML = `
+    <canvas id="miniRSI" width="400" height="100" style="flex:1;min-width:280px;background:var(--bg2);border:1px solid var(--border);border-radius:6px"></canvas>
+    <canvas id="miniMACD" width="400" height="100" style="flex:1;min-width:280px;background:var(--bg2);border:1px solid var(--border);border-radius:6px"></canvas>
+  `;
+  container.appendChild(wrap);
+
+  const ctxR = $("#miniRSI").getContext("2d");
+  const ctxM = $("#miniMACD").getContext("2d");
+
+  // RSI zeichnen
+  drawLineChart(ctxR, rsiLabels, [{ data: rsi, color: "#38bdf8", label: "RSI (14)" }], 0, 100, [30, 70]);
+  // MACD zeichnen
+  drawLineChart(ctxM, macdLabels, [
+    { data: macd, color: "#38bdf8", label: "MACD" },
+    { data: signal, color: "#f472b6", label: "Signal" },
+  ], null, null, [0]);
+  // Histogramm als Balken
+  if (histogram.length) {
+    const barW = ctxM.canvas.width / histogram.length;
+    histogram.forEach((v, i) => {
+      const x = i * barW;
+      const h = Math.abs(v) * 50; // Skalierung
+      const y = ctxM.canvas.height / 2;
+      ctxM.fillStyle = v >= 0 ? "rgba(52,211,153,.7)" : "rgba(248,113,113,.7)";
+      ctxM.fillRect(x, v >= 0 ? y - h : y, barW * 0.8, h);
+    });
+  }
+}
+
+function drawLineChart(ctx, labels, series, minY, maxY, hlines = []) {
+  const w = ctx.canvas.width, h = ctx.canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.font = "10px system-ui";
+  ctx.fillStyle = "#8296b3";
+
+  // Y-Skala
+  const allVals = series.flatMap((s) => s.data);
+  const yMin = minY != null ? minY : Math.min(...allVals);
+  const yMax = maxY != null ? maxY : Math.max(...allVals);
+  const yRange = yMax - yMin || 1;
+  const yScale = (val) => h - ((val - yMin) / yRange) * h * 0.9 - h * 0.05;
+
+  // Horizontale Linien
+  hlines.forEach((y) => {
+    const py = yScale(y);
+    ctx.strokeStyle = "rgba(255,255,255,.1)";
+    ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(w, py); ctx.stroke();
+  });
+
+  // Linien
+  series.forEach((s) => {
+    ctx.strokeStyle = s.color;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    s.data.forEach((v, i) => {
+      const x = (i / Math.max(1, s.data.length - 1)) * w;
+      const y = yScale(v);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    // Label
+    ctx.fillStyle = s.color;
+    ctx.fillText(s.label, 6, 14);
+  });
+}
+
+/* ================= Init (erweitert) ================= */
+
 function init() {
   initRegionSelects();
   initTabs();
@@ -1082,6 +1674,9 @@ function init() {
   initSettings();
   initAiPrefs();
   initLive();
+  initDashboard();
+  initTrending();
+  initAppraisal();
   renderRecent();
   updateApiStatus();
   renderModelInfo();
@@ -1110,7 +1705,9 @@ function init() {
     if ($("#btnCopyAi")._text) navigator.clipboard.writeText($("#btnCopyAi")._text).then(() => toast("In Zwischenablage kopiert."));
   });
 
-  // Letztes angesehenes Item nicht automatisch laden – leerer Start ist ok.
+  // renderChart durch Version mit Indicators ersetzen
+  window.renderChart = renderChartWithIndicators;
+
   if (!window.Chart) console.warn("Chart.js nicht geladen – Charts deaktiviert.");
 }
 

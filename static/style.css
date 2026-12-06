@@ -164,3 +164,23 @@ button.danger { border-color: #7f1d1d; color: var(--red); }
 #setKeyStatus.bad { color: var(--red); }
 
 footer { text-align: center; padding: 18px; }
+
+/* ---------- Mini Indicators ---------- */
+.mini-indicators canvas { display: block; }
+
+/* ---------- Dashboard / Trending / Appraisal Tables ---------- */
+.tbl td:nth-child(2), .tbl td:nth-child(3) { text-align: right; }
+#dashboardTable td:nth-child(2) { text-align: left; } /* Hub-Name */
+#hotTable td:first-child, #fallingTable td:first-child { text-align: left; }
+#appraisalTable td:first-child { text-align: left; }
+#appraisalTable td:nth-child(2) { text-align: right; }
+
+/* Responsive: mehr Spalten auf kleinen Bildschirmen ausblenden */
+@media (max-width: 1000px) {
+  #dashboardTable th:nth-child(8), #dashboardTable td:nth-child(8),
+  #dashboardTable th:nth-child(9), #dashboardTable td:nth-child(9) { display: none; }
+  #appraisalTable th:nth-child(3), #appraisalTable td:nth-child(3),
+  #appraisalTable th:nth-child(4), #appraisalTable td:nth-child(4) { display: none; }
+}
+
+#appraisalInput { width: 100%; background: var(--bg2); border: 1px solid var(--border); color: var(--text); border-radius: 6px; padding: 10px; font: inherit; resize: vertical; min-height: 160px; }
